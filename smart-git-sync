@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
-## User variables ##
-## (ignored if config file is auto-detected or cfg_path is set)
+# User variables #
+# (ignored if config file is auto-detected or cfg_path is set)
 
 # Path to external XML config (overrides all internal vars below)
 #
@@ -20,12 +20,16 @@
 #     Example: "./configs/config.cfg"
 #   - Empty = auto-detect default, then fall back to internal vars below
 
+## User Variables START ##
+
+cfg_path=""
+
 # Root directory containing repos or account directories
 github_root="$HOME/GitHub"
 
 # List of accounts (comma or space separated)
-# If length == 1  → single-account mode
-# If length > 1   → multi-account mode
+# If length == 1  -> single-account mode
+# If length > 1   -> multi-account mode
 accounts=""
 
 # Safety controls
@@ -36,16 +40,16 @@ auto_stash=false         # If true, stash dirty changes, pull, pop (implies allo
 # Logging controls
 #
 # Hierarchy:
-#   enable_logging=true  → ALWAYS logs to stdout
-#                        → PLUS file (if log_dir set)
-#                        → PLUS email (if email_logs=true AND log_email_address set)
+#   enable_logging=true  -> ALWAYS logs to stdout
+#                        -> PLUS file (if log_dir set)
+#                        -> PLUS email (if email_logs=true AND log_email_address set)
 #
-#   enable_logging=false → silent (no output at all)
+#   enable_logging=false -> silent (no output at all)
 #
 # log_dir path handling (same as cfg_path above):
-#   - Absolute: /var/log/git-sync → /var/log/git-sync/smart-git-sync_TIMESTAMP.log
-#   - Relative: .local/state → $HOME/.local/state/smart-git-sync_TIMESTAMP.log
-#   - Explicit $PWD: ./logs → $PWD/logs/smart-git-sync_TIMESTAMP.log
+#   - Absolute: /var/log/git-sync -> /var/log/git-sync/smart-git-sync_TIMESTAMP.log
+#   - Relative: .local/state -> $HOME/.local/state/smart-git-sync_TIMESTAMP.log
+#   - Explicit $PWD: ./logs -> $PWD/logs/smart-git-sync_TIMESTAMP.log
 #   - Empty = no file logging (stdout + email only)
 #
 # email_logs:
@@ -59,12 +63,14 @@ log_email_address=""
 
 # Password storage (encrypted with hardware fingerprint)
 #
-# If empty or unset → ALWAYS prompt for credentials, never offer to store
-# If set            → stores encrypted token at this path
+# If empty or unset -> ALWAYS prompt for credentials, never offer to store
+# If set            -> stores encrypted token at this path
 password_store="$HOME/.config/smart-git-sync/.ghtoken"
 
-### User Variables END ###
+## User Variables END ##
 
+
+## Changelog START ##
 #
 # Dwarven-Smart-GIT-Sync
 # Part of the DwarvenSuite -- https://github.com/gitdwarf
@@ -80,7 +86,7 @@ password_store="$HOME/.config/smart-git-sync/.ghtoken"
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 # GNU General Public License for more details.
 #
-# smart-git-sync.sh
+# smart-git-sync
 Version="0.4.8"
 Released="2026-07-08"
 #
@@ -308,18 +314,13 @@ Released="2026-07-08"
 # - Explicit authority
 # - Repairable by humans at 2am
 #
+## Changelog END ##
 
 set -euo pipefail
 
-### User Variables START ###
+## Script starts here ##
 
-cfg_path=""
-
-
-
-### Script starts here ###
-
-## Internal state (do not edit) ##
+# Internal state (do not edit) #
 
 script_name="$(basename "$0")"
 script_version="$Version"
@@ -446,10 +447,10 @@ fn_normalize_path() {
   fi
 }
 
-### Password storage (hardware fingerprint encryption, multi-account) ###
+# Password storage (hardware fingerprint encryption, multi-account) #
 
 # Derive an encryption key from this machine's identity
-# machine-id + root disk UUID + username → SHA-256 hash
+# machine-id + root disk UUID + username -> SHA-256 hash
 # Stolen credential file is useless on a different machine or as a different user
 fn_get_hardware_fingerprint() {
   local fingerprint=""
@@ -469,7 +470,7 @@ fn_get_hardware_fingerprint() {
   # Username (ties to specific user on this machine)
   fingerprint+="$USER"
 
-  # Hash it all together → 256-bit key
+  # Hash it all together -> 256-bit key
   echo -n "$fingerprint" | sha256sum | cut -d' ' -f1
 }
 
@@ -533,12 +534,12 @@ fn_parse_account_credentials() {
 
 # Load all credentials from password_store file into global arrays
 fn_load_all_credentials() {
-  # If password_store is empty/unset → return (will prompt per-account later)
+  # If password_store is empty/unset -> return (will prompt per-account later)
   if [[ -z "$password_store" ]]; then
     return 0
   fi
 
-  # If file doesn't exist or is empty (sentinel) → return
+  # If file doesn't exist or is empty (sentinel) -> return
   if [[ ! -f "$password_store" || ! -s "$password_store" ]]; then
     return 0
   fi
@@ -603,7 +604,7 @@ fn_verify_account_credentials() {
     fi
     if [[ ! -f "$key" ]]; then
       fn_log_msg "WARNING: SSH key for '$account' not found at: $key"
-      fn_log_msg "         Update credentials: smart-git-sync.sh --add-account"
+      fn_log_msg "         Update credentials: smart-git-sync --add-account"
       return 1
     fi
   elif [[ "$auth_method" == "token" ]]; then
@@ -619,7 +620,7 @@ fn_verify_account_credentials() {
         fn_log_msg "Prompting to update credentials now..."
         fn_rotate_account_credentials "$account"
       else
-        fn_log_msg "         Run interactively to fix: smart-git-sync.sh --update-account --account $account"
+        fn_log_msg "         Run interactively to fix: smart-git-sync --update-account --account $account"
       fi
     fi
   else
@@ -640,7 +641,7 @@ fn_rotate_account_credentials() {
 
   if [[ ! -t 0 ]]; then
     fn_log_msg "ERROR: stdin is not a terminal - cannot prompt for new credentials"
-    fn_log_msg "       Run interactively to update: smart-git-sync.sh --add-account"
+    fn_log_msg "       Run interactively to update: smart-git-sync --add-account"
     return 1
   fi
 
@@ -940,7 +941,7 @@ fn_setup_account_credentials() {
   fi
 }
 
-### Config handling ###
+# Config handling #
 
 # Extract the text content of a single XML tag (first occurrence)
 # Pure bash - no xmllint dependency
@@ -1168,7 +1169,7 @@ EOF
   fn_log_msg "Config written to: $cfg_file"
 }
 
-### Initialization ###
+# Initialization #
 
 fn_detect_mode() {
   # Parse accounts (handle comma or space separation)
@@ -1192,7 +1193,7 @@ fn_detect_mode() {
 
       if [[ ! -t 0 ]]; then
         fn_log_msg "ERROR: No credentials for '$account' and stdin is not a terminal"
-        fn_log_msg "       Run interactively: smart-git-sync.sh --update-account --account $account"
+        fn_log_msg "       Run interactively: smart-git-sync --update-account --account $account"
         continue
       fi
 
@@ -1224,7 +1225,7 @@ fn_detect_mode() {
   fi
 }
 
-### First-run setup ###
+# First-run setup #
 
 fn_first_run_setup() {
   [[ -t 1 ]] && tput clear
@@ -1380,8 +1381,8 @@ fn_first_run_setup() {
   echo "Next steps:"
   echo "  - Clone your repos into $github_root"
   [[ "$mode" == "multi-account" ]] && echo "    (one subdirectory per account: $github_root/<account>/<repo>)"
-  echo "  - Run:  smart-git-sync.sh --list-repos   to verify layout"
-  echo "  - Run:  smart-git-sync.sh                to sync"
+  echo "  - Run:  smart-git-sync --list-repos   to verify layout"
+  echo "  - Run:  smart-git-sync                to sync"
   echo ""
 }
 
@@ -1803,7 +1804,7 @@ fn_prompt_clone_missing_repo() {
 
   if [[ "$auth_method" != "token" || -z "$pat" ]]; then
     echo "ERROR: Cloning requires a PAT. Account '$account' uses SSH only."
-    echo "       Run: smart-git-sync.sh --update-account --account $account"
+    echo "       Run: smart-git-sync --update-account --account $account"
     return 1
   fi
 
@@ -2051,7 +2052,7 @@ fn_print_usage() {
   cat << USAGE
 smart-git-sync v${script_version} (${script_released})
 
-Usage: smart-git-sync.sh [OPTIONS]
+Usage: smart-git-sync [OPTIONS]
 
 Options:
   (no args)                     Sync all configured repos
@@ -2080,7 +2081,7 @@ Chainable flags (run in order, left to right):
 USAGE
 }
 
-### Clone missing ###
+# Clone missing #
 
 # Fetch list of repos from GitHub API for one account, clone any not present locally
 # $1 = account name
@@ -2195,7 +2196,7 @@ fn_clone_missing() {
   fi
 }
 
-### Status ###
+# Status #
 
 # Remove config file and credential store
 # Refuses if accounts are still configured or credential store is non-empty
@@ -2212,7 +2213,7 @@ fn_reset_config() {
     echo ""
     echo "Remove all accounts first:"
     for a in "${account_array[@]}"; do
-      echo "  smart-git-sync.sh --remove-account --account $a"
+      echo "  smart-git-sync --remove-account --account $a"
     done
     echo ""
     echo "Or edit the accounts= line in the script / config file directly,"
@@ -2227,7 +2228,7 @@ fn_reset_config() {
     echo "ERROR: Credential store still exists and is non-empty: $password_store"
     echo ""
     echo "Remove all accounts first to clear it:"
-    echo "  smart-git-sync.sh --remove-account --account <name>"
+    echo "  smart-git-sync --remove-account --account <name>"
     echo ""
     echo "Or remove it manually:"
     echo "  rm $password_store"
@@ -2280,7 +2281,7 @@ fn_reset_config() {
 
   echo ""
   echo "Reset complete. $removed file(s) removed."
-  echo "Run smart-git-sync.sh with no arguments to start the setup wizard."
+  echo "Run smart-git-sync with no arguments to start the setup wizard."
   echo ""
 }
 
@@ -2337,7 +2338,7 @@ fn_list_repos_for_account() {
         local api_msg
         api_msg=$(echo "$body" | grep -o '"message":"[^"]*"' | cut -d'"' -f4)
         echo "  WARNING: GitHub API returned HTTP $http_code: ${api_msg:-unknown}"
-        echo "           Credentials may be invalid. Run: smart-git-sync.sh --update-account --account $account"
+        echo "           Credentials may be invalid. Run: smart-git-sync --update-account --account $account"
         break
       fi
       api_ok=true
@@ -2363,7 +2364,7 @@ fn_list_repos_for_account() {
   if [[ "$can_query_api" == "false" ]]; then
     echo "  NOTE: SSH-only account -- cannot query GitHub API"
     echo "        To see the full picture, add a PAT for this account:"
-    echo "          smart-git-sync.sh --update-account --account $account"
+    echo "          smart-git-sync --update-account --account $account"
     echo ""
   fi
 
@@ -2488,7 +2489,7 @@ fn_print_status() {
   echo ""
 }
 
-### Account management ###
+# Account management #
 
 # Add a new account: prompt for credentials, validate, save, update accounts list
 fn_add_account() {
@@ -2703,7 +2704,7 @@ fn_update_account() {
   fi
 }
 
-### Repo creation ###
+# Repo creation #
 
 # Create a new repo on GitHub via REST API, then clone it locally
 # Requires a PAT with repo scope (SSH-only accounts cannot create repos)
@@ -2880,7 +2881,7 @@ fn_create_repo() {
   echo "Done. $account/$repo_name created and cloned to $clone_dest"
 }
 
-### Entry point ###
+# Entry point #
 
 # Parse CLI args
 fn_parse_args "$@"
@@ -2974,4 +2975,4 @@ fn_print_summary
 # Email log if configured
 fn_email_log
 
-### smart-git-sync.sh ends ###
+## Script ends ##
