@@ -87,10 +87,19 @@ password_store="$HOME/.config/smart-git-sync/.ghtoken"
 # GNU General Public License for more details.
 #
 # smart-git-sync
-Version="0.4.8"
-Released="2026-07-08"
+Version="0.4.9"
+Released="2026-10-15"
 #
 # Changelog:
+#   0.4.9 - --commit prompt reworked
+#           Changed files are shown as a bracketed block, one path per line, taken from
+#             git status (exactly what git add -A will commit, untracked files included)
+#           Default message is now "sync" (the files are recorded in the commit itself)
+#           Multi-line messages: type or paste, finish with a line containing only
+#             '.' or 'eof' (either case); Enter alone takes the default
+#           Pasted multi-line text no longer leaks into later prompts
+#           OK log line shows the subject plus a count of any extra lines
+#
 #   0.4.8 - 403 no longer triggers credential rotation (was the cause of repeated prompts)
 #           403 = GitHub permission denied (right creds, wrong access level)
 #           401 = bad credentials (triggers rotation)
@@ -1392,9 +1401,31 @@ fn_first_run_setup() {
 # $1 = account name (used for credential lookup; empty = single-account mode)
 # $2 = full path to repo directory
 # Increments global counters directly
+# Read a commit message from the terminal
+# Enter alone = empty (the caller applies its default). Otherwise type or paste, multiple
+# lines are fine, and finish with a line containing only '.' or 'eof' (either case).
+# $1 = prompt, $2 = name of the variable to set
+fn_read_commit_message() {
+  # Internal names are prefixed so they can never shadow the caller's variable ($2)
+  local _rcm_prompt="$1" _rcm_line _rcm_text=""
+  IFS= read -r -p "$_rcm_prompt" _rcm_line
+  _rcm_line="${_rcm_line%$'\r'}"
+  if [[ -z "$_rcm_line" || "$_rcm_line" == "." || "${_rcm_line,,}" == "eof" ]]; then
+    printf -v "$2" '%s' ""
+    return 0
+  fi
+  _rcm_text="$_rcm_line"
+  while IFS= read -r _rcm_line; do
+    _rcm_line="${_rcm_line%$'\r'}"
+    [[ "$_rcm_line" == "." || "${_rcm_line,,}" == "eof" ]] && break
+    _rcm_text+=$'\n'"$_rcm_line"
+  done
+  printf -v "$2" '%s' "$_rcm_text"
+}
+
 # Stage and commit all changes in a repo
 # $1 = repo path
-# Uses global commit_message; prompts if empty; auto-generates if user hits Enter
+# Uses global commit_message; if empty, prompts (Enter alone = "sync")
 fn_commit_repo() {
   local repo_path="$1"
   local repo_name
@@ -1441,21 +1472,18 @@ fn_commit_repo() {
 
   # Determine commit message
   local msg="$commit_message"
+  local default_msg="sync"
   if [[ -z "$msg" ]]; then
     if [[ -t 0 ]]; then
-      # Build auto-suggestion from changed filenames
-      local changed_files
-      changed_files=$(git -C "$repo_path" diff --name-only HEAD 2>/dev/null)
-      [[ -z "$changed_files" ]] && changed_files=$(git -C "$repo_path" status --porcelain | awk '{print $2}' | tr '\n' ' ' | sed 's/ $//')
-      local auto_msg="sync: $changed_files"
+      # Show exactly what git add -A will commit, one path per line
       echo ""
-      read -rp "Describe what changed ($repo_name) [Enter for: $auto_msg]: " msg
-      [[ -z "$msg" ]] && msg="$auto_msg"
+      echo "repo $repo_name: ["
+      printf '%s\n' "$git_status" | cut -c4-
+      echo "]:"
+      fn_read_commit_message "Describe what changed (Enter for: \"$default_msg\"; else end with '.' on its own line): " msg
+      [[ -z "$msg" ]] && msg="$default_msg"
     else
-      # Non-interactive: auto-generate
-      local changed_files
-      changed_files=$(git -C "$repo_path" status --porcelain | awk '{print $2}' | tr '\n' ' ' | sed 's/ $//')
-      msg="sync: $changed_files"
+      msg="$default_msg"
       fn_log_msg "  AUTO commit message: $msg"
     fi
   fi
@@ -1468,7 +1496,12 @@ fn_commit_repo() {
     fn_log_msg "  FAIL $repo_name: commit failed: $commit_out"
     return 1
   fi
-  fn_log_msg "  OK   $repo_name: committed -- $msg"
+  local subject="${msg%%$'\n'*}" more=""
+  if [[ "$msg" == *$'\n'* ]]; then
+    local extra=$(( $(printf '%s\n' "$msg" | wc -l) - 1 ))
+    more=" (+${extra} more line$([[ $extra -gt 1 ]] && echo s))"
+  fi
+  fn_log_msg "  OK   $repo_name: committed -- ${subject}${more}"
   return 0
 }
 
