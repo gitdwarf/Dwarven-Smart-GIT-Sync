@@ -37,6 +37,12 @@ allow_dirty=true        # If true, skip dirty repo prompts
 fast_forward_only=true   # Enforce --ff-only pulls
 auto_stash=false         # If true, stash dirty changes, pull, pop (implies allow_dirty)
 
+# Commit message prefix, used by --commit when you do not pass -m
+#   Enter alone at the prompt sends this text. Typed text goes after it, with a blank line between.
+#   A leading '.' on your first line drops the prefix (".blah" sends "blah"); a lone '.' sends an empty message.
+#   Empty = no prefix. One line of plain text.
+sync_upload_text_prefix="Synced upload"
+
 # Logging controls
 #
 # Hierarchy:
@@ -87,10 +93,76 @@ password_store="$HOME/.config/smart-git-sync/.ghtoken"
 # GNU General Public License for more details.
 #
 # smart-git-sync
-Version="0.4.9"
-Released="2026-10-15"
+Version="0.4.16"
+Released="2026-12-08"
 #
 # Changelog:
+#   0.4.16 - TD-04: commit message prefix (sync_upload_text_prefix, default "Synced upload")
+#            --commit prompt: Enter alone sends the prefix; typed text goes after it with a
+#              blank line between; a leading "." drops the prefix (".blah" sends "blah", "..x"
+#              sends ".x"); a lone "." sends an empty message (committed with
+#              --allow-empty-message); -m is still used exactly as given
+#            No terminal: the prefix is the message (an empty prefix gives an empty message)
+#            Config: new <commit> group with the prefix, XML-escaped (fn_xml_escape,
+#              fn_xml_unescape); an older config without the tag keeps the default; an empty
+#              tag means no prefix
+#            --status shows msg_prefix; --help documents the commit prompt
+#            Ctrl-D at the commit prompt skips that commit instead of committing
+#
+#   0.4.15 - TF-05: auto_stash no longer hides your work
+#            The stash is taken only right before a pull (merge). It used to be taken
+#              earlier, so --dry-run and runs that ended in push, in-sync or diverged stashed
+#              your changes and never restored them
+#            The stash is popped only if this run really created one, so an older stash of
+#              yours is never popped by mistake
+#            TF-06: the first-run wizard asks for the account first, then the repos root,
+#              config file and credential store; credentials are saved once the store is
+#              known, and "store them?" is no longer a separate extra question
+#            Fixed: with no terminal (cron, a pipe) the first-run wizard and --add-account
+#              looped forever on empty answers, calling the GitHub API on every pass (the
+#              loop is older than this version: --add-account in v0.4.14 and earlier has it).
+#              Prompts now report end of input and stop, and first-run setup exits at once
+#              with a clear message when stdin is not a terminal
+#
+#   0.4.14 - Fixed: v0.4.11 to v0.4.13 stopped at the first log line with
+#            "account_token: unbound variable". The scrubber counted the elements of an
+#              empty associative array, which bash treats as unset under set -u
+#            The scrubber now uses an expansion that is safe for empty and undeclared arrays
+#            Test practice: harnesses now run the code under the script's own shell options
+#              (set -euo pipefail) and every flag is smoke-tested on the real script
+#
+#   0.4.13 - Fixed: a push that succeeded after re-entering a PAT was reported as
+#              "push still failing" and counted as a failure (the exit code of the first
+#              attempt was never reset); the commit did reach GitHub
+#            The credential-retry path (fetch and push) is now verified end to end with a
+#              simulated auth failure
+#
+#   0.4.12 - Removed eval from path handling (typed or config-supplied paths could run commands)
+#            fn_expand_path_vars expands only $VAR / ${VAR} for HOME, USER, LOGNAME, PWD and
+#              XDG_*; $(...), backticks and every other variable stay literal, nothing executes
+#            A leading ~ now expands only as ~ or ~/..., so ~someone is no longer turned
+#              into $HOME plus someone
+#
+#   0.4.11 - Credentials can no longer reach the terminal, the log file or emailed logs
+#            fn_scrub_secrets removes user:token@ from URLs, GitHub token shapes
+#              (github_pat_, ghp_, gho_, ghu_, ghs_, ghr_) and any token this script holds,
+#              whatever its format
+#            Applied inside fn_log_msg (so the log file and the emailed log are covered too)
+#              and on the raw clone error that --create-repo prints
+#
+#   0.4.10 - Fixed: sync direction was decided from a stale origin/<branch>
+#            A fetch by URL (every PAT account) only filled FETCH_HEAD, so remote commits were
+#              invisible: a repo with remote-only commits read as "already in sync" and never
+#              pulled, a repo with commits on both sides was pushed and rejected
+#              (non-fast-forward), and an already-pushed repo was pushed again on every run
+#            The URL fetch now carries a refspec (fn_tracking_refspec) that updates
+#              origin/<branch>; diverged repos are reported as DIVERGED, not as a failed push
+#            Fixed: after re-entering a PAT, the retry built
+#              https://oauth2:TOKEN@https://github.com/... (fetch and push retries);
+#              both now use fn_build_auth_url
+#            Comment blocks above fn_tracking_refspec, fn_build_auth_url and fn_git_net
+#              untangled (they had been interleaved)
+#
 #   0.4.9 - --commit prompt reworked
 #           Changed files are shown as a bracketed block, one path per line, taken from
 #             git status (exactly what git add -A will commit, untracked files included)
@@ -377,8 +449,30 @@ log_file=""
 
 ### Utility functions ###
 
+# Remove credentials from text before it is printed or logged
+# Covers: the tokens this script holds (whatever their format), GitHub token shapes,
+# and user:token@ in URLs. Git and the API can echo a credentialed URL in their errors.
+# $1 = text; prints the cleaned text
+fn_scrub_secrets() {
+  local s="$1" tok
+  local re_token='(github_pat_|gh[pousr]_)[A-Za-z0-9_]+'
+  local re_userinfo='(https?://)[^@/[:space:]]+@'
+  # ${arr[@]+...} stays safe under set -u when the array is empty, which bash treats as unset
+  for tok in ${account_token[@]+"${account_token[@]}"}; do
+    [[ ${#tok} -ge 8 ]] && s="${s//"$tok"/[REDACTED]}"
+  done
+  while [[ "$s" =~ $re_token ]]; do
+    s="${s//"${BASH_REMATCH[0]}"/[REDACTED]}"
+  done
+  while [[ "$s" =~ $re_userinfo ]]; do
+    s="${s//"${BASH_REMATCH[0]}"/"${BASH_REMATCH[1]}"}"
+  done
+  printf '%s' "$s"
+}
+
 fn_log_msg() {
-  local msg="$1"
+  local msg
+  msg=$(fn_scrub_secrets "$1")
   local timestamp="$(date +'%Y-%m-%d %H:%M:%S')"
 
   # Always to stdout
@@ -401,11 +495,12 @@ fn_prompt_value() {
   local secret="${2:-false}"
   local value=""
 
+  # read fails at end of input (no terminal, closed stdin): report it, never loop on empty answers
   if [[ "$secret" == "true" ]]; then
-    read -rsp "$prompt: " value
+    read -rsp "$prompt: " value || return 1
     echo >&2  # newline after secret input (stderr only - stdout is the return channel)
   else
-    read -rp "$prompt: " value
+    read -rp "$prompt: " value || return 1
   fi
 
   # Strip all trailing CR chars (copy-paste can add one or more \r)
@@ -414,6 +509,37 @@ fn_prompt_value() {
   done
 
   echo "$value"
+}
+
+# Expand $VAR and ${VAR} in typed or config-supplied text, for a short allow-list of variables
+# only (HOME, USER, LOGNAME, PWD, XDG_*). Nothing is executed: command substitution, backticks
+# and any other variable stay literal. One left-to-right pass, expanded values are never re-scanned.
+# $1 = text; prints the expanded text
+fn_expand_path_vars() {
+  local rest="$1" out="" name val
+  local re='^([^$]*)\$(\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))(.*)$'
+  while [[ -n "$rest" ]]; do
+    if [[ "$rest" =~ $re ]]; then
+      out+="${BASH_REMATCH[1]}"
+      name="${BASH_REMATCH[3]:-${BASH_REMATCH[4]}}"
+      case "$name" in
+        HOME|USER|LOGNAME|PWD|XDG_CONFIG_HOME|XDG_STATE_HOME|XDG_DATA_HOME|XDG_CACHE_HOME)
+          val="${!name:-}"
+          out+="$val"
+          ;;
+        *)
+          out+='$'"${BASH_REMATCH[2]}"
+          ;;
+      esac
+      rest="${BASH_REMATCH[5]}"
+    elif [[ "$rest" == *'$'* ]]; then
+      out+="${rest%%\$*}"'$'    # a $ that does not start a name ($$, $(, trailing $): keep it, move on
+      rest="${rest#*\$}"
+    else
+      break
+    fi
+  done
+  printf '%s' "${out}${rest}"
 }
 
 # Multi-use path normaliser - used for cfg_path, log_dir, etc.
@@ -429,11 +555,13 @@ fn_normalize_path() {
     return
   fi
 
-  # Expand environment variables typed literally by the user (e.g. $HOME, $USER)
-  path=$(eval echo "\"$path\"" 2>/dev/null || echo "$path")
+  # Expand a few environment variables typed literally by the user (e.g. $HOME, $USER)
+  path=$(fn_expand_path_vars "$path")
 
-  # Expand tilde (~)
-  path="${path/#\~/$HOME}"
+  # Expand a leading tilde (~ or ~/..., not ~someone)
+  if [[ "$path" == "~" || "$path" == "~/"* ]]; then
+    path="$HOME${path#\~}"
+  fi
 
   # If doesn't start with /, prepend $HOME (relative to home)
   if [[ "$path" != /* && "$path" != ./* ]]; then
@@ -864,7 +992,10 @@ fn_prompt_and_validate_credential() {
     echo ""
 
     local credential
-    credential=$(fn_prompt_value "SSH key path OR Personal Access Token for $account" true)
+    credential=$(fn_prompt_value "SSH key path OR Personal Access Token for $account" true) || {
+      fn_log_msg "Credential setup cancelled (no input)"
+      return 1
+    }
 
     # Detect and validate
     local detected
@@ -897,11 +1028,14 @@ fn_prompt_and_validate_credential() {
       echo "   3) Cancel"
       echo ""
       local retry_choice
-      read -rp "   Choice [1/2/3]: " retry_choice
+      read -rp "   Choice [1/2/3]: " retry_choice || {
+        fn_log_msg "Credential setup cancelled (no input)"
+        return 1
+      }
       case "$retry_choice" in
         2)
           # Let them correct the account name
-          account=$(fn_prompt_value "GitHub account name")
+          account=$(fn_prompt_value "GitHub account name") || return 1
           fn_log_msg "Account name changed to: $account"
           ;;
         3|[Cc]|[Nn])
@@ -921,11 +1055,12 @@ fn_prompt_and_validate_credential() {
 # Prompts for account name, then credential
 # Only prompts to save AFTER successful authentication
 # On save, overwrites existing entry for this account
+# $1 = "defer-save" skips the save prompt (the first-run wizard saves once the store path is known)
 fn_setup_account_credentials() {
-  local account
+  local account defer_save="${1:-}"
 
   # Prompt for account name
-  account=$(fn_prompt_value "GitHub account name")
+  account=$(fn_prompt_value "GitHub account name") || return 1
 
   # Validate credential (retry loop - user may also correct account name)
   if ! fn_prompt_and_validate_credential "$account"; then
@@ -936,7 +1071,7 @@ fn_setup_account_credentials() {
   account="$CREDENTIAL_ACCOUNT"
 
   # Only offer to save after success
-  if [[ -n "$password_store" ]]; then
+  if [[ -n "$password_store" && "$defer_save" != "defer-save" ]]; then
     local save_choice
     read -rp "Store logon credentials for $account? [Y/n]: " save_choice
     case "$save_choice" in
@@ -951,6 +1086,25 @@ fn_setup_account_credentials() {
 }
 
 # Config handling #
+
+# Escape free text for use inside an XML element (& < >)
+# $1 = text; prints the escaped text. Replacements are quoted so '&' is literal on every bash version
+fn_xml_escape() {
+  local s="$1"
+  s="${s//&/"&amp;"}"
+  s="${s//</"&lt;"}"
+  s="${s//>/"&gt;"}"
+  printf '%s' "$s"
+}
+
+# Reverse of fn_xml_escape; &amp; is undone last so a literal "&lt;" survives a round trip
+fn_xml_unescape() {
+  local s="$1"
+  s="${s//&lt;/<}"
+  s="${s//&gt;/>}"
+  s="${s//&amp;/"&"}"
+  printf '%s' "$s"
+}
 
 # Extract the text content of a single XML tag (first occurrence)
 # Pure bash - no xmllint dependency
@@ -1098,6 +1252,14 @@ fn_load_external_config() {
   fi
   fi
 
+  # --- commit message prefix ---
+  # Tag present (even empty) = use it; tag absent = keep the default
+  if [[ "$xml" =~ \<sync_upload_text_prefix\> ]]; then
+    val=$(fn_xml_get_value "sync_upload_text_prefix" "$xml")
+    sync_upload_text_prefix=$(fn_xml_unescape "$val")
+    fn_log_msg "Config: sync_upload_text_prefix = \"$sync_upload_text_prefix\""
+  fi
+
   fn_log_msg "Config loaded successfully"
 }
 
@@ -1166,6 +1328,11 @@ ${accounts_xml}    </accounts>
         <!-- Destination address for emailed logs. Empty = email disabled -->
         <log_email_address>${log_email_address}</log_email_address>
     </logging>
+
+    <commit>
+        <!-- Default commit message and prefix for the commit option. Enter at the prompt sends this text; typed text follows it after a blank line. A leading dot drops it, a lone dot sends an empty message. Empty = no prefix. -->
+        <sync_upload_text_prefix>$(fn_xml_escape "$sync_upload_text_prefix")</sync_upload_text_prefix>
+    </commit>
 
     <!-- Path to encrypted credential store. Empty = always prompt, never store -->
     <password_store>${password_store}</password_store>
@@ -1237,6 +1404,11 @@ fn_detect_mode() {
 # First-run setup #
 
 fn_first_run_setup() {
+  if [[ ! -t 0 ]]; then
+    fn_log_msg "ERROR: first-run setup needs a terminal and stdin is not one"
+    fn_log_msg "       Run smart-git-sync once interactively to set it up"
+    exit 1
+  fi
   [[ -t 1 ]] && tput clear
   echo ""
   echo "========================================"
@@ -1244,8 +1416,20 @@ fn_first_run_setup() {
   echo "  First-run setup"
   echo "========================================"
   echo ""
-  echo "No accounts configured. Let's get you set up."
+  echo "No accounts configured. Let's start with your GitHub account."
   echo "You can re-run this at any time with --add-account."
+  echo ""
+
+  # --- First account (asked first: the questions below are about where its repos and credentials live) ---
+  if ! fn_setup_account_credentials defer-save; then
+    echo ""
+    echo "Account setup cancelled. Run again when ready."
+    exit 1
+  fi
+  local first_account="$CREDENTIAL_ACCOUNT"
+  accounts="$first_account"
+  echo ""
+  echo "Now a few questions about where things live for '$first_account'."
   echo ""
 
   # --- github_root ---
@@ -1302,6 +1486,20 @@ fn_first_run_setup() {
     echo ""
   fi
 
+  # --- Save the first account's credentials (verified above, stored now that the store is known) ---
+  if [[ -n "$password_store" ]]; then
+    if [[ "$use_external_cfg" == "true" ]]; then
+      fn_save_credentials   # the store path chosen above is the answer to "store them?"
+    else
+      local save_choice
+      read -rp "Store logon credentials for $first_account? [Y/n]: " save_choice
+      case "$save_choice" in
+        [Nn]*) fn_log_msg "Credentials for $first_account not stored" ;;
+        *)     fn_save_credentials ;;
+      esac
+    fi
+  fi
+
   # --- Git identity ---
   local git_user git_email
   git_user=$(git config --global user.name 2>/dev/null)
@@ -1321,19 +1519,6 @@ fn_first_run_setup() {
     echo "  -> git identity: $git_user <$git_email>"
     echo ""
   fi
-
-  # --- First account ---
-  echo "Now let's add your first GitHub account."
-  echo ""
-  if ! fn_setup_account_credentials; then
-    echo ""
-    echo "Account setup cancelled. Run again when ready."
-    exit 1
-  fi
-  local first_account="$CREDENTIAL_ACCOUNT"
-  accounts="$first_account"
-
-  # Note: fn_setup_account_credentials already prompted to save credentials
 
   # --- Additional accounts ---
   echo ""
@@ -1401,17 +1586,22 @@ fn_first_run_setup() {
 # $1 = account name (used for credential lookup; empty = single-account mode)
 # $2 = full path to repo directory
 # Increments global counters directly
-# Read a commit message from the terminal
-# Enter alone = empty (the caller applies its default). Otherwise type or paste, multiple
-# lines are fine, and finish with a line containing only '.' or 'eof' (either case).
-# $1 = prompt, $2 = name of the variable to set
+# Read the text typed at the commit prompt
+# Enter alone prints nothing special: the result is empty. A first line of '.' or 'eof'
+# (either case) means "explicitly nothing" and the result is '.'. Anything else is the
+# message: type or paste, multiple lines are fine, finish with a line containing only '.' or 'eof'.
+# $1 = prompt, $2 = name of the variable to set. Returns 1 if input ends (Ctrl-D).
 fn_read_commit_message() {
   # Internal names are prefixed so they can never shadow the caller's variable ($2)
   local _rcm_prompt="$1" _rcm_line _rcm_text=""
-  IFS= read -r -p "$_rcm_prompt" _rcm_line
+  IFS= read -r -p "$_rcm_prompt" _rcm_line || return 1
   _rcm_line="${_rcm_line%$'\r'}"
-  if [[ -z "$_rcm_line" || "$_rcm_line" == "." || "${_rcm_line,,}" == "eof" ]]; then
+  if [[ -z "$_rcm_line" ]]; then
     printf -v "$2" '%s' ""
+    return 0
+  fi
+  if [[ "$_rcm_line" == "." || "${_rcm_line,,}" == "eof" ]]; then
+    printf -v "$2" '%s' "."
     return 0
   fi
   _rcm_text="$_rcm_line"
@@ -1420,7 +1610,31 @@ fn_read_commit_message() {
     [[ "$_rcm_line" == "." || "${_rcm_line,,}" == "eof" ]] && break
     _rcm_text+=$'\n'"$_rcm_line"
   done
+  while [[ "$_rcm_text" == *$'\n' ]]; do _rcm_text="${_rcm_text%$'\n'}"; done
   printf -v "$2" '%s' "$_rcm_text"
+}
+
+# Build the commit message from the configured prefix and what was typed at the prompt
+#   typed empty (Enter alone)  -> the prefix
+#   typed "."                  -> an empty message
+#   typed ".text"              -> "text" alone, no prefix (one leading dot is consumed, so "..x" gives ".x")
+#   anything else              -> the prefix, a blank line, then the text (just the text if the prefix is empty)
+# $1 = prefix, $2 = typed text; prints the message (it can be empty)
+fn_compose_commit_message() {
+  local prefix="$1" typed="$2" body
+  if [[ -z "$typed" ]]; then
+    printf '%s' "$prefix"
+  elif [[ "$typed" == "." ]]; then
+    return 0
+  elif [[ "$typed" == .* ]]; then
+    body="${typed#.}"
+    body="${body#"${body%%[![:space:]]*}"}"     # leading spaces after the dot are not part of the text
+    printf '%s' "$body"
+  elif [[ -n "$prefix" ]]; then
+    printf '%s\n\n%s' "$prefix" "$typed"
+  else
+    printf '%s' "$typed"
+  fi
 }
 
 # Stage and commit all changes in a repo
@@ -1470,33 +1684,40 @@ fn_commit_repo() {
     fn_log_msg "  Git identity set: $git_user <$git_email>"
   fi
 
-  # Determine commit message
+  # Determine commit message: -m is used as given; otherwise the configured prefix plus what is typed
   local msg="$commit_message"
-  local default_msg="sync"
   if [[ -z "$msg" ]]; then
+    local prefix="$sync_upload_text_prefix" typed="" shown
     if [[ -t 0 ]]; then
       # Show exactly what git add -A will commit, one path per line
       echo ""
       echo "repo $repo_name: ["
       printf '%s\n' "$git_status" | cut -c4-
       echo "]:"
-      fn_read_commit_message "Describe what changed (Enter for: \"$default_msg\"; else end with '.' on its own line): " msg
-      [[ -z "$msg" ]] && msg="$default_msg"
+      shown="\"$prefix\""
+      [[ -z "$prefix" ]] && shown="an empty message"
+      fn_read_commit_message "Describe what changed (Enter for: ${shown}; else end with '.' on its own line): " typed || {
+        fn_log_msg "  SKIP commit $repo_name: no input"
+        return 1
+      }
+      msg=$(fn_compose_commit_message "$prefix" "$typed")
     else
-      msg="$default_msg"
-      fn_log_msg "  AUTO commit message: $msg"
+      msg="$prefix"
+      fn_log_msg "  AUTO commit message: ${msg:-(empty message)}"
     fi
   fi
 
   # Stage all and commit
   git -C "$repo_path" add -A 2>&1
-  local commit_out commit_exit=0
-  commit_out=$(git -C "$repo_path" commit -m "$msg" 2>&1) || commit_exit=$?
+  local commit_out commit_exit=0 commit_flags=()
+  [[ -z "$msg" ]] && commit_flags+=( --allow-empty-message )
+  commit_out=$(git -C "$repo_path" commit ${commit_flags[@]+"${commit_flags[@]}"} -m "$msg" 2>&1) || commit_exit=$?
   if [[ $commit_exit -ne 0 ]]; then
     fn_log_msg "  FAIL $repo_name: commit failed: $commit_out"
     return 1
   fi
   local subject="${msg%%$'\n'*}" more=""
+  [[ -z "$msg" ]] && subject="(empty message)"
   if [[ "$msg" == *$'\n'* ]]; then
     local extra=$(( $(printf '%s\n' "$msg" | wc -l) - 1 ))
     more=" (+${extra} more line$([[ $extra -gt 1 ]] && echo s))"
@@ -1505,10 +1726,17 @@ fn_commit_repo() {
   return 0
 }
 
-# Run a git network operation with authentication and no interactive prompts
-# $1 = repo path (for -C), or "" for no -C
-# $2... = git arguments
-# Uses global remote_url and git_env; sets GIT_TERMINAL_PROMPT=0 to suppress prompts
+# Refspec that lets a fetch by URL update the remote-tracking ref the sync decision reads.
+# A bare 'git fetch <url>' only fills FETCH_HEAD and leaves origin/<branch> stale, so remote
+# commits were invisible and a diverged repo looked like "local ahead only".
+# $1 = repo path, $2 = branch name
+fn_tracking_refspec() {
+  local repo_path="$1" branch="$2" remote merge
+  remote=$(git -C "$repo_path" config "branch.${branch}.remote")
+  merge=$(git -C "$repo_path" config "branch.${branch}.merge")
+  echo "+${merge}:refs/remotes/${remote}/${merge#refs/heads/}"
+}
+
 # Build an authenticated HTTPS URL from a remote URL and PAT
 # Strips any existing auth prefix, injects oauth2:TOKEN
 # $1 = base URL (from git remote get-url origin)
@@ -1525,6 +1753,10 @@ fn_build_auth_url() {
   echo "https://oauth2:${token}@${host_path}"
 }
 
+# Run a git network operation with authentication and no interactive prompts
+# $1 = repo path (for -C), or "" for no -C
+# $2... = git arguments
+# Uses global git_env; sets GIT_TERMINAL_PROMPT=0 to suppress prompts
 fn_git_net() {
   local repo_path="$1"; shift
   local base_cmd=()
@@ -1569,6 +1801,9 @@ fn_sync_repo() {
     return 0
   }
 
+  local tracking_refspec
+  tracking_refspec=$(fn_tracking_refspec "$repo_path" "$current_branch")
+
   # Warn if not on default branch (main/master)
   if [[ "$current_branch" != "main" && "$current_branch" != "master" ]]; then
     fn_log_msg "  WARN $repo_name: on non-default branch '$current_branch' (tracking: $tracking)"
@@ -1584,19 +1819,16 @@ fn_sync_repo() {
   fi
 
   # --- Dirty check ---
-  local git_status
+  local git_status stash_pending=false stashed=false
   git_status=$(git -C "$repo_path" status --porcelain 2>&1)
 
   if [[ -n "$git_status" ]]; then
     (( repos_dirty++ )) || true
 
     if [[ "$auto_stash" == "true" ]]; then
-      fn_log_msg "  STSH $repo_name: stashing dirty changes before pull"
-      if ! git -C "$repo_path" stash push --include-untracked -m "smart-git-sync auto-stash ${run_timestamp}" &>/dev/null; then
-        fn_log_msg "  FAIL $repo_name: stash failed - skipping"
-        (( repos_failed++ )) || true
-        return 0
-      fi
+      # Do not stash yet: only a pull touches the working tree, so the stash is taken
+      # right before the merge. Dry-run, push, in-sync and diverged runs leave it alone.
+      stash_pending=true
     elif [[ "$allow_dirty" == "true" ]]; then
       fn_log_msg "  WARN $repo_name: dirty (proceeding - allow_dirty=true)"
     else
@@ -1636,7 +1868,7 @@ fn_sync_repo() {
   # --- Fetch (no merge) -- establishes ground truth before deciding direction ---
   local fetch_output fetch_exit=0
   if [[ -n "$remote_url" ]]; then
-    fetch_output=$(fn_git_net "$repo_path" fetch "$remote_url" --quiet 2>&1) || fetch_exit=$?
+    fetch_output=$(fn_git_net "$repo_path" fetch "$remote_url" "$tracking_refspec" --quiet 2>&1) || fetch_exit=$?
   elif [[ ${#git_env[@]} -gt 0 ]]; then
     fetch_output=$(fn_git_net "$repo_path" fetch origin --quiet 2>&1) || fetch_exit=$?
   else
@@ -1655,12 +1887,8 @@ fn_sync_repo() {
         # Rebuild auth URL with new token and retry
         local new_token="${account_token[$account]:-}"
         if [[ -n "$new_token" ]]; then
-          local base_url
-          base_url=$(git -C "$repo_path" remote get-url origin 2>/dev/null)
-          # Strip any existing auth prefix (handles both plain and pre-authed URLs)
-          base_url="${base_url#*@}"
-          remote_url="https://oauth2:${new_token}@${base_url}"
-          fetch_output=$(fn_git_net "$repo_path" fetch "$remote_url" --quiet 2>&1) || {
+          remote_url=$(fn_build_auth_url "$(git -C "$repo_path" remote get-url origin 2>/dev/null)" "$new_token")
+          fetch_output=$(fn_git_net "$repo_path" fetch "$remote_url" "$tracking_refspec" --quiet 2>&1) || {
             fn_log_msg "  FAIL $repo_name: fetch still failing after credential update"
             (( repos_failed++ )) || true
             return 0
@@ -1741,11 +1969,8 @@ fn_sync_repo() {
         if fn_rotate_account_credentials "$account"; then
           local new_token="${account_token[$account]:-}"
           if [[ -n "$new_token" ]]; then
-            local base_url
-            base_url=$(git -C "$repo_path" remote get-url origin 2>/dev/null)
-            # Strip any existing auth prefix
-            base_url="${base_url#*@}"
-            remote_url="https://oauth2:${new_token}@${base_url}"
+            remote_url=$(fn_build_auth_url "$(git -C "$repo_path" remote get-url origin 2>/dev/null)" "$new_token")
+            push_exit=0   # the first attempt left a failure code in here; judge the retry on its own
             push_output=$(fn_git_net "$repo_path" push "$remote_url" "${current_branch}" 2>&1) || push_exit=$?
             if [[ $push_exit -eq 0 ]]; then
               fn_log_msg "  OK   $repo_name: pushed (after credential update)"
@@ -1770,6 +1995,20 @@ fn_sync_repo() {
   local pull_flags=()
   [[ "$fast_forward_only" == "true" ]] && pull_flags+=( "--ff-only" )
 
+  if [[ "$stash_pending" == "true" ]]; then
+    fn_log_msg "  STSH $repo_name: stashing dirty changes before pull"
+    local stashes_before stashes_after
+    stashes_before=$(git -C "$repo_path" stash list | wc -l)
+    if ! git -C "$repo_path" stash push --include-untracked -m "smart-git-sync auto-stash ${run_timestamp}" &>/dev/null; then
+      fn_log_msg "  FAIL $repo_name: stash failed - skipping"
+      (( repos_failed++ )) || true
+      return 0
+    fi
+    # Only pop later if a stash was really created, so an older stash of yours is never popped
+    stashes_after=$(git -C "$repo_path" stash list | wc -l)
+    [[ $stashes_after -gt $stashes_before ]] && stashed=true
+  fi
+
   local pull_output pull_exit=0
   if [[ -n "$remote_url" ]]; then
     pull_output=$(fn_git_net "$repo_path" merge "${pull_flags[@]}" "${tracking}" 2>&1) || pull_exit=$?
@@ -1782,7 +2021,7 @@ fn_sync_repo() {
   if [[ $pull_exit -ne 0 ]]; then
     fn_log_msg "  FAIL $repo_name: merge failed: $pull_output"
     (( repos_failed++ )) || true
-    if [[ "$auto_stash" == "true" && -n "$git_status" ]]; then
+    if [[ "$stashed" == "true" ]]; then
       fn_log_msg "  NOTE $repo_name: stash preserved - recover with: git -C $repo_path stash pop"
     fi
     return 0
@@ -1791,8 +2030,8 @@ fn_sync_repo() {
   fn_log_msg "  OK   $repo_name: pulled"
   (( repos_updated++ )) || true
 
-  # Pop stash if we pushed one earlier
-  if [[ "$auto_stash" == "true" && -n "$git_status" ]]; then
+  # Pop the stash we took before the merge, if any
+  if [[ "$stashed" == "true" ]]; then
     local pop_output pop_exit=0
     pop_output=$(git -C "$repo_path" stash pop 2>&1) || pop_exit=$?
     if [[ $pop_exit -ne 0 ]]; then
@@ -2098,13 +2337,19 @@ Options:
   --clone-missing               Clone repos on GitHub not yet present locally (requires PAT)
   --repo <name>                 Sync a single named repo instead of all repos
   --commit                      Stage and commit dirty changes before syncing
-  --message, -m <text>          Commit message (implies --commit; prompts if omitted)
+  --message, -m <text>          Commit message, used as given with no prefix (implies --commit)
   --dry-run                     Show what would happen, make no changes
   --status                      Show current configuration and repo counts
   --list-repos                  Show full two-way repo overview (local vs GitHub)
   --reset                       Remove config and credential files (accounts must be removed first)
   --version, -V                 Print version and exit
   --help                        Show this message
+
+Commit prompt (--commit without -m); the prefix is sync_upload_text_prefix:
+  Enter alone                   The message is the prefix
+  text, then a line with only . The prefix, a blank line, then your text
+  .text                         Your text alone, without the prefix
+  .                             An empty message
 
 Chainable flags (run in order, left to right):
   --update-account --list-repos     Update credentials then show repo overview
@@ -2477,6 +2722,7 @@ fn_print_status() {
   echo "Email logs:   $email_logs${log_email_address:+ -> $log_email_address}"
   echo "allow_dirty:  $allow_dirty"
   echo "ff_only:      $fast_forward_only"
+  echo "msg_prefix:   \"$sync_upload_text_prefix\""
   echo "dry_run:      $dry_run"
   echo ""
 
@@ -2902,7 +3148,7 @@ fn_create_repo() {
   clone_output=$(GIT_TERMINAL_PROMPT=0 git clone "$clone_url" "$clone_dest" 2>&1) || clone_exit=$?
 
   if [[ $clone_exit -ne 0 ]]; then
-    echo "ERROR: Clone failed: $clone_output"
+    echo "ERROR: Clone failed: $(fn_scrub_secrets "$clone_output")"
     fn_log_msg "Clone failed for $repo_name: $clone_output"
     return 1
   fi
